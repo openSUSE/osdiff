@@ -124,6 +124,7 @@ Every row carries one greppable status. The first word is always the same, so
 | Status | Meaning | On the page |
 | --- | --- | --- |
 | `Perfection` | level with Tumbleweed *and* with upstream | geeko green, bold, ✦ |
+| `Downgrade-in-Leap` | Leap 16.1 is behind Leap 16.0, so upgrading goes backwards | radish red, bold, ↓ |
 | `Older-in-Leap` | Leap is behind Tumbleweed | radish red |
 | `Newer-in-Leap` | Leap is ahead | orange |
 | `Same` | same as Tumbleweed, but something newer exists | geeko green |
@@ -139,12 +140,21 @@ current and 1042 that merely match Tumbleweed, so `--only same` means
 something sharper once upstream is in play, and `--only same --only perfect`
 gets the old set back.
 
+`Downgrade-in-Leap` only exists when an older Leap is on the page (`--extra
+leap160`, or `--left leap160`, see below). It marks a package where 16.1 ships
+an older version than 16.0, so a `zypper dup` from 16.0 to 16.1 downgrades it
+and everybody who upgrades carries the regression until a maintenance update
+fixes it. It outranks the comparison with Tumbleweed: such a row is taken out
+of `Older`/`Same`/`Newer`, and the JSON export says which release it is behind
+in `downgrade_from`. Both Leap repositories carry their released updates, so
+the check is against 16.0 as it is today, not as it was at GA.
+
 `Newer-in-Leap` is orange rather than red because it is a question, not a
 failure: Leap being ahead of Tumbleweed is usually fine, but it is also what a
 submission that skipped Factory first looks like, so those 13 rows are the ones
 worth a look. Hovering any status on the page spells this out.
 
-Extra columns do not get statuses of their own: one per side beats one per
+Apart from `Downgrade-in-Leap`, extra columns do not get statuses of their own: one per side beats one per
 release, and the version columns already say which Leap has what. So
 `Only-in-Leap` covers a package any Leap column has, and `Only-in-TW` a package
 the compared Leap lost even if an older one still ships it (33 packages are in
@@ -213,6 +223,21 @@ script has no entry for (16.2 … 16.9) and adds every one that is already
 published as an extra column. An unreleased version costs a single 404, so the
 CI job runs with `--extra leap160 --discover` and the page will grow a Leap
 16.2 column on the day that repository appears, with no commit needed here.
+
+### ⬆️ Leap 16.0 vs Leap 16.1
+
+Compare the two Leaps directly to see what changes for somebody upgrading:
+
+```sh
+./osdiff.py --left leap160 --right leap161 --only downgrade
+```
+
+With 16.0 as the reference, "behind the reference" and "downgrade" mean the
+same thing, so there is no `Older-in-Leap` here: the statuses are
+`Downgrade-in-Leap`, `Newer-in-Leap` (updated, the normal case), `Same`,
+`Only-in-Leap160` (dropped in 16.1) and `Only-in-Leap` (new in 16.1). The CI
+publishes this as
+[`leap160-vs-leap161.html`](https://opensuse.github.io/osdiff/leap160-vs-leap161.html).
 
 ## 🔭 Upstream versions from Repology
 
@@ -341,6 +366,7 @@ The deployed site contains:
 | Path | What |
 | --- | --- |
 | [`index.html`](https://opensuse.github.io/osdiff/) | the interactive table (self-contained, ~2 MB) |
+| [`leap160-vs-leap161.html`](https://opensuse.github.io/osdiff/leap160-vs-leap161.html) | Leap 16.0 vs Leap 16.1, for upgrade regressions |
 | [`diff.json`](https://opensuse.github.io/osdiff/diff.json) / [`diff.json.gz`](https://opensuse.github.io/osdiff/diff.json.gz) | full data set including per-package repos and arches |
 | [`diff.csv`](https://opensuse.github.io/osdiff/diff.csv) | flat table with maintainers |
 

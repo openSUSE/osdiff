@@ -83,6 +83,10 @@
      so the status string stays plain ASCII for grep, CSV and the filter. */
   .s-Perfection { color: var(--same); }
   .s-Perfection::after { content: " ✦"; opacity: .65; }
+  /* A downgrade on upgrade is Older made worse, so it keeps the red and adds
+     weight and an arrow — again CSS only, so the string stays greppable. */
+  .s-Downgrade { color: var(--older); font-weight: 700; }
+  .s-Downgrade::after { content: " \2193"; }
   .s-OnlyL { color: var(--only-l); }
   .s-OnlyR { color: var(--only-r); }
   #count { color: var(--muted); margin: .75rem 0; }

@@ -9,6 +9,7 @@ The status column is meant to be grepped:
 
     ./osdiff.py | grep Older            # Leap behind Tumbleweed
     ./osdiff.py | grep Only-in-TW       # not in Leap at all
+    ./osdiff.py --extra leap160 | grep Downgrade   # 16.1 behind 16.0
 
 Maintainers are pulled from the PackageHub git repository, so they are only
 known for the packages Leap gets from PackageHub (the core packages inherited
@@ -65,12 +66,14 @@ NON_ARCH_DIRS = frozenset({"boot", "src", "nosrc", "repodata", "media.1", "EFI"}
 
 # Status values.  Keep the first word greppable and stable: whatever distros are
 # compared, `grep Older` always means "the compared distro is behind".
-def statuses(left: Distro, right: Distro, upstream: bool = False) -> dict:
+def statuses(left: Distro, right: Distro, upstream: bool = False,
+             predecessors=()) -> dict:
     """The status vocabulary for this run.
 
     `Perfection` only exists when there is an upstream column to earn it
     against; without --repology the set stays at five, rather than offering a
-    filter that can never match.
+    filter that can never match.  `Downgrade` likewise only exists when an
+    older release of `right` is on the page (see `predecessors()`).
     """
     st = {
         "older": f"Older-in-{right.tag}",
@@ -84,7 +87,37 @@ def statuses(left: Distro, right: Distro, upstream: bool = False) -> dict:
         # Same, split out because "as good as it gets" is the thing worth
         # seeing in a table that is otherwise a list of what is behind.
         st = {"perfect": "Perfection", **st}
+    if predecessors:
+        # The compared release is behind the one it replaces, so upgrading
+        # moves the package backwards.  Listed first after Perfection: it is
+        # the most urgent thing the table can say.
+        down = {"downgrade": f"Downgrade-in-{right.tag}"}
+        st = ({"perfect": st.pop("perfect"), **down, **st} if "perfect" in st
+              else {**down, **st})
+        if any(d.key == left.key for d in predecessors):
+            # 16.0 vs 16.1: "16.1 is behind 16.0" *is* the downgrade, so an
+            # Older status could never match anything.
+            del st["older"]
     return st
+
+
+def release(d: Distro) -> tuple:
+    """`Leap 16.1` -> ("Leap", (16, 1)); Tumbleweed has no version: ("Tumbleweed", ())."""
+    return d.label.split()[0], tuple(int(n) for n in re.findall(r"\d+", d.label))
+
+
+def predecessors(right: Distro, candidates) -> list:
+    """The distros in `candidates` that are older releases of `right`'s family.
+
+    Leap 16.0 is a predecessor of Leap 16.1; Tumbleweed and a future 16.2 are
+    not.  These are the releases people upgrade *from*, so `right` shipping
+    something older than one of them is a downgrade on upgrade.
+    """
+    family, version = release(right)
+    if not version:
+        return []
+    return [d for d in candidates
+            if release(d)[0] == family and release(d)[1] and release(d)[1] < version]
 
 
 @dataclass
@@ -761,7 +794,8 @@ def fetch_repology(quiet: bool = False, max_age_days: float = 7.0) -> dict:
 
 
 def compare(left: dict, right: dict, extras: list, with_release: bool,
-            st: dict, maint: dict, upstream: dict = None) -> list:
+            st: dict, maint: dict, upstream: dict = None,
+            older: list = ()) -> list:
     """Diff left against right, annotated with the versions of `extras`.
 
     `extras` is a list of (Distro, packages) pairs.  Their versions are shown
@@ -773,6 +807,12 @@ def compare(left: dict, right: dict, extras: list, with_release: bool,
     `upstream` maps a package to the newest version Repology knows of.  Where
     it says nothing but `left` has the package, `left`'s own version is that
     newest one — only the projects `left` is outdated on are fetched.
+
+    `older` is a list of (Distro, packages) pairs for the releases `right`
+    replaces (`predecessors()`; `left` itself when comparing 16.0 vs 16.1).
+    A row where `right` ships an older version than any of them is a
+    Downgrade, whatever it would otherwise have been: upgrading regresses the
+    package, which outranks how it compares with Tumbleweed.
     """
     rows = []
     names = set(left) | set(right)
@@ -786,7 +826,7 @@ def compare(left: dict, right: dict, extras: list, with_release: bool,
         up = upstream.get(name) if upstream is not None else None
         if lp and rp:
             rc = evr_cmp(rp, lp, with_release)  # compared distro vs reference
-            status = st["same"] if rc == 0 else (st["newer"] if rc > 0 else st["older"])
+            status = st["same"] if rc == 0 else (st["newer"] if rc > 0 else st.get("older"))
             # Level with each other and with the newest anyone ships.  `up` is
             # only set for the projects Repology calls outdated, so "nothing
             # fetched" is itself the good answer.
@@ -796,6 +836,14 @@ def compare(left: dict, right: dict, extras: list, with_release: bool,
             status = st["only_left"]
         else:
             status = st["only_right"]
+        down = []
+        if rp:
+            for distro, pkgs in older:
+                ov = pkgs.get(name)
+                if ov and evr_cmp(rp, newest(ov, with_release), with_release) < 0:
+                    down.append(distro.key)
+        if down:
+            status = st["downgrade"]
         row = {
             "name": name,
             "status": status,
@@ -816,6 +864,8 @@ def compare(left: dict, right: dict, extras: list, with_release: bool,
         # narrower than usual, and for an s390x or riscv tool that is the point.
         if lp and all(r.startswith("ports/") for r in lp.repos):
             row["ports"] = sorted(lp.arches)
+        if down:
+            row["downgrade_from"] = down
         if upstream is not None:
             row["up"] = up or (lp.version if lp else "")
         # x0, x1, … are the flat columns the text formats and the page print;
@@ -1051,7 +1101,7 @@ def emit_html(rows, left, right, extras, vcols, counts, out, totals, st) -> None
             f"{left.label} and {right.label} ship the same upstream version. "
             "Only the version is compared, so the rpm release may still differ."
         ),
-        st["older"]: (
+        st.get("older"): (
             f"{right.label} ships an older upstream version than {left.label}. "
             "This is the ordinary case for a package that moved on after "
             f"{right.label} branched, and the list worth working through."
@@ -1076,6 +1126,17 @@ def emit_html(rows, left, right, extras, vcols, counts, out, totals, st) -> None
                "columns further right." if extras else "")
         ),
     }
+    if "downgrade" in st:
+        olds = [d.label for d in predecessors(right, (left, *extras))]
+        hints[st["downgrade"]] = (
+            f"{right.label} ships an older upstream version than "
+            f"{' or '.join(olds)}, so upgrading to {right.label} moves the "
+            "package backwards. Everyone who upgrades gets the regression until "
+            "a maintenance update fixes it; the most urgent rows on the page."
+        )
+    # 16.0 vs 16.1 has no Older status (see statuses()); keep the hints to
+    # exactly the vocabulary, so legend and tooltips cannot drift from it.
+    hints = {s: h for s, h in hints.items() if s in st.values()}
     if "perfect" in st:
         hints[st["perfect"]] = (
             f"Marked ✦. {left.label} and {right.label} are level with each "
@@ -1312,8 +1373,11 @@ def main(argv=None) -> int:
         print("warning: no upstream versions, dropping the Upstream column",
               file=sys.stderr)
         upstream = None
-    # Only now is it known whether Perfection is on the menu.
-    st = statuses(left, right, upstream is not None)
+    # Releases `right` replaces: Leap 16.0 for a 16.1 page, whether it came in
+    # as --left or as an extra column.  Their presence is what puts Downgrade
+    # on the menu, and only now is it known whether Perfection is.
+    older = predecessors(right, (left, *extras))
+    st = statuses(left, right, upstream is not None, older)
 
     data = {}
     for distro in (left, right, *extras):
@@ -1348,6 +1412,7 @@ def main(argv=None) -> int:
         st,
         maint,
         upstream,
+        [(d, data[d.key]) for d in older],
     )
 
     counts = dict.fromkeys(st.values(), 0)

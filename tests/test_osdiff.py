@@ -203,6 +203,91 @@ class StatusLegend(unittest.TestCase):
         self.assertIn("✦", hints[st["perfect"]])
 
 
+class DowngradeStatus(unittest.TestCase):
+    """Leap 16.1 behind Leap 16.0 means upgrading moves the package backwards."""
+
+    TW = osdiff.Distro("tumbleweed", "Tumbleweed", "TW", [])
+    NEW = osdiff.Distro("leap161", "Leap 16.1", "Leap", [])
+    OLD = osdiff.Distro("leap160", "Leap 16.0", "Leap160", [])
+    NEXT = osdiff.Distro("leap162", "Leap 16.2", "Leap162", [])
+
+    # name: (Tumbleweed, 16.1, 16.0); None means not shipped there
+    PKGS = {
+        "regressed": ("3.0", "1.0", "2.0"),       # the case this is for
+        "regressed-but-ahead": ("1.0", "1.5", "2.0"),  # still worse than Newer
+        "behind-tw-only": ("3.0", "2.0", "2.0"),  # ordinary Older
+        "moved-on": ("3.0", "3.0", "2.0"),
+        "new-in-161": ("3.0", "3.0", None),
+        "dropped-in-161": ("3.0", None, "2.0"),
+    }
+
+    @staticmethod
+    def side(pkgs, i):
+        return {n: {vs[i]: Package(n, vs[i], "1")}
+                for n, vs in pkgs.items() if vs[i] is not None}
+
+    def test_predecessors(self):
+        cands = (self.TW, self.OLD, self.NEXT)
+        self.assertEqual(osdiff.predecessors(self.NEW, cands), [self.OLD])
+        self.assertEqual(osdiff.predecessors(self.TW, cands), [])
+        self.assertEqual(osdiff.predecessors(self.OLD, cands), [])
+
+    def test_tw_vs_161_with_160_column(self):
+        older = osdiff.predecessors(self.NEW, (self.TW, self.OLD))
+        st = osdiff.statuses(self.TW, self.NEW, False, older)
+        old = self.side(self.PKGS, 2)
+        rows = osdiff.compare(self.side(self.PKGS, 0), self.side(self.PKGS, 1),
+                              [(self.OLD, old)], False, st, {}, None,
+                              [(self.OLD, old)])
+        got = {r["name"]: r["status"] for r in rows}
+        self.assertEqual(got["regressed"], "Downgrade-in-Leap")
+        self.assertEqual(got["regressed-but-ahead"], "Downgrade-in-Leap")
+        self.assertEqual(got["behind-tw-only"], "Older-in-Leap")
+        self.assertEqual(got["moved-on"], "Same")
+        self.assertEqual(got["new-in-161"], "Same")
+        self.assertEqual(got["dropped-in-161"], "Only-in-TW")
+        down = {r["name"]: r.get("downgrade_from") for r in rows}
+        self.assertEqual(down["regressed"], ["leap160"])
+        self.assertIsNone(down["moved-on"])
+
+    def test_160_vs_161(self):
+        # With 16.0 as --left, "behind the reference" and "downgrade" are the
+        # same thing, so Older leaves the vocabulary rather than never match.
+        older = osdiff.predecessors(self.NEW, (self.OLD,))
+        st = osdiff.statuses(self.OLD, self.NEW, False, older)
+        self.assertNotIn("older", st)
+        old = self.side(self.PKGS, 2)
+        rows = osdiff.compare(old, self.side(self.PKGS, 1), [], False, st, {},
+                              None, [(self.OLD, old)])
+        got = {r["name"]: r["status"] for r in rows}
+        self.assertEqual(got["regressed"], "Downgrade-in-Leap")
+        self.assertEqual(got["behind-tw-only"], "Same")
+        self.assertEqual(got["moved-on"], "Newer-in-Leap")
+        self.assertEqual(got["new-in-161"], "Only-in-Leap")
+        self.assertEqual(got["dropped-in-161"], "Only-in-Leap160")
+        self.assertTrue(set(got.values()) <= set(st.values()))
+
+    def test_absent_without_an_older_release(self):
+        self.assertNotIn("downgrade", osdiff.statuses(self.TW, self.NEW))
+
+    def test_legend_covers_it(self):
+        import io
+        for left, extras in ((self.TW, [self.OLD]), (self.OLD, [])):
+            older = osdiff.predecessors(self.NEW, (left, *extras))
+            st = osdiff.statuses(left, self.NEW, True, older)
+            out = io.StringIO()
+            totals = {"total": 1, "left": 1, "right": 1, "both": 1,
+                      "extras": [1] * len(extras)}
+            osdiff.emit_html([], left, self.NEW, extras,
+                             [("left", left.label), ("right", "Leap 16.1")],
+                             dict.fromkeys(st.values(), 1), out, totals, st)
+            page = out.getvalue()
+            hints = json.loads(re.search(r"const HINTS = (\{.*?\});", page).group(1))
+            self.assertEqual(sorted(hints), sorted(st.values()))
+            self.assertIn("Leap 16.0", hints["Downgrade-in-Leap"])
+            self.assertIn(">Downgrade-in-Leap</dt>", page)
+
+
 class ResolvePorts(unittest.TestCase):
     def test_all(self):
         self.assertEqual(osdiff.resolve_ports("all"), list(osdiff.PORTS_TREES))
