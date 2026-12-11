@@ -288,6 +288,57 @@ class DowngradeStatus(unittest.TestCase):
             self.assertIn(">Downgrade-in-Leap</dt>", page)
 
 
+class Site(unittest.TestCase):
+    """--site: Tumbleweed vs the newest Leap, and the newest Leap vs the last."""
+
+    NEXT = osdiff.Distro("leap162", "Leap 16.2", "Leap162", [])
+
+    def test_pages_follow_the_newest_leap(self):
+        leaps = osdiff.leaps_known([self.NEXT])
+        self.assertEqual([d.key for d in leaps], ["leap160", "leap161", "leap162"])
+        pages = osdiff.site_pages(leaps)
+        self.assertEqual(
+            [(h, lft.key, rgt.key, [d.key for d in x]) for h, lft, rgt, x in pages],
+            [("index.html", "tumbleweed", "leap162", ["leap161", "leap160"]),
+             ("leap161-vs-leap162.html", "leap161", "leap162", [])])
+
+    def test_builds_both_pages_and_the_full_data(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        def pkgs(**vs):
+            return {n: {v: Package(n, v, "1")} for n, v in vs.items()}
+        data = {
+            "tumbleweed": pkgs(a="3.0", b="2.0"),
+            "leap161": pkgs(a="1.0", b="2.0"),
+            "leap160": pkgs(a="2.0", c="1.0"),
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(osdiff, "load_distros", return_value=data), \
+                mock.patch.object(osdiff, "fetch_maintainers", return_value={}):
+            self.assertEqual(osdiff.main(["--site", tmp, "-q"]), 0)
+            self.assertEqual(sorted(os.listdir(tmp)), [
+                "diff.csv", "diff.json", "index.html", "leap160-vs-leap161.html"])
+            with open(os.path.join(tmp, "diff.json")) as fh:
+                full = json.load(fh)
+            self.assertEqual([d["key"] for d in full["extras"]], ["leap160"])
+            status = {r["name"]: r["status"] for r in full["packages"]}
+            self.assertEqual(status["a"], "Downgrade-in-Leap")
+            with open(os.path.join(tmp, "leap160-vs-leap161.html")) as fh:
+                leap = fh.read()
+            self.assertIn('<a href="index.html">Tumbleweed vs Leap 16.1</a>', leap)
+            self.assertIn('aria-current="page">Leap 16.0 → 16.1<', leap)
+            self.assertIn('href="diff.csv"', leap)
+
+    def test_rejects_single_page_options(self):
+        import contextlib
+        import io
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            osdiff.main(["--site", "x", "--right", "leap160"])
+
+
 class ResolvePorts(unittest.TestCase):
     def test_all(self):
         self.assertEqual(osdiff.resolve_ports("all"), list(osdiff.PORTS_TREES))

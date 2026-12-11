@@ -1067,7 +1067,8 @@ def _family(labels) -> str:
     return " ".join(common) or " / ".join(labels)
 
 
-def emit_html(rows, left, right, extras, vcols, counts, out, totals, st) -> None:
+def emit_html(rows, left, right, extras, vcols, counts, out, totals, st,
+              nav="") -> None:
     right_side = _family([right.label] + [d.label for d in extras])
     title = f"{left.label} vs {right_side} — source package versions"
     sub = (
@@ -1215,6 +1216,12 @@ def emit_html(rows, left, right, extras, vcols, counts, out, totals, st) -> None
         "PROJECT": html.escape(PROJECT_URL),
         "GENERATED": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "SOURCES": sources,
+        # Other pages of the site, when built with --site; nothing otherwise.
+        "NAV": f'<nav class="pages">{nav}</nav>' if nav else "",
+        "DOWNLOADS": " · ".join(
+            f'<a href="{name}">{name}</a>'
+            for name in ("diff.json", "diff.json.gz", "diff.csv")
+        ),
         "OPTIONS": options,
         "ONLY_LEFT": html.escape(st["only_left"]),
         "PORTSNOTE": (
@@ -1236,8 +1243,8 @@ def main(argv=None) -> int:
         description="Diff source package versions between openSUSE distributions.",
         epilog="Grep the STATUS column, e.g. `osdiff.py | grep Older`.",
     )
-    p.add_argument("--left", default="tumbleweed", help="reference distro (default: tumbleweed)")
-    p.add_argument("--right", default="leap161", help="compared distro (default: leap161)")
+    p.add_argument("--left", default=None, help="reference distro (default: tumbleweed)")
+    p.add_argument("--right", default=None, help="compared distro (default: leap161)")
     p.add_argument(
         "--extra",
         action="append",
@@ -1318,15 +1325,29 @@ def main(argv=None) -> int:
         + ",".join(PORTS_TREES) + "; or a comma-separated subset, e.g. "
         "--ports s390x,aarch64).  Costs ~510 MB of downloads",
     )
+    p.add_argument(
+        "--site",
+        metavar="DIR",
+        help="build the published site into DIR: Tumbleweed vs the newest Leap "
+        "(index.html), the newest Leap vs the previous one, and the full data "
+        "set as diff.json/diff.csv",
+    )
     p.add_argument("-q", "--quiet", action="store_true", help="no summary on stderr")
     args = p.parse_args(argv)
 
+    if args.site:
+        for opt in ("left", "right", "output", "only", "grep", "maintainer"):
+            if getattr(args, opt):
+                p.error(f"--site builds every page itself; drop --{opt}")
+        if args.extra or args.format != "table":
+            p.error("--site builds every page itself; drop --extra/--format")
+    args.left = args.left or "tumbleweed"
+    args.right = args.right or "leap161"
     for key in (args.left, args.right, *args.extra):
         if key not in DISTROS:
             p.error(f"unknown distro {key!r}; known: {', '.join(DISTROS)}")
     if args.left == args.right:
         p.error("--left and --right must differ")
-    left, right = DISTROS[args.left], DISTROS[args.right]
     ports_trees = []
     if args.ports:
         # PORTS_BASE hardcodes Tumbleweed's layout; Leap's ports live elsewhere
@@ -1337,50 +1358,120 @@ def main(argv=None) -> int:
         # four indexes have been parsed.
         ports_trees = resolve_ports(args.ports)
 
-    extras, seen = [], {args.left, args.right}
-    for key in args.extra:
-        if key not in seen:
-            seen.add(key)
-            extras.append(DISTROS[key])
-    if args.discover:
-        extras += discover_leaps(args.quiet)
-    # Newest first: an older Leap is the least interesting column, so it ends
-    # up furthest from the versions the diff is actually about.  Sorting on the
-    # numbers rather than the label keeps a 16.10 above 16.9.
-    extras.sort(
-        key=lambda d: tuple(int(n) for n in re.findall(r"\d+", d.label)) or (0,),
-        reverse=True,
-    )
-    # Newest first, left to right: upstream, then the reference distro, then
-    # the compared one, then any older release.
-    vcols = [("left", left.label), ("right", right.label)]
-    vcols += [(f"x{i}", d.label) for i, d in enumerate(extras)]
+    discovered = discover_leaps(args.quiet) if args.discover else []
 
     if not HAVE_RPM and not args.quiet:
         print("note: python3-rpm not found, using built-in rpmvercmp", file=sys.stderr)
-
     if args.maintainer:
         args.maintainers = True
     maint = {} if args.no_maintainers else fetch_maintainers(args.quiet)
     upstream = (
         fetch_repology(args.quiet, args.repology_max_age) if args.repology else None
     )
-    if upstream:
-        vcols.insert(0, ("up", "Upstream"))
-    elif upstream is not None:
+    if upstream is not None and not upstream:
         # An empty result would fill the column with Tumbleweed's own versions,
         # which is worse than not having the column at all.
         print("warning: no upstream versions, dropping the Upstream column",
               file=sys.stderr)
         upstream = None
-    # Releases `right` replaces: Leap 16.0 for a 16.1 page, whether it came in
-    # as --left or as an extra column.  Their presence is what puts Downgrade
-    # on the menu, and only now is it known whether Perfection is.
-    older = predecessors(right, (left, *extras))
-    st = statuses(left, right, upstream is not None, older)
 
+    if args.site:
+        return build_site(args, discovered, maint, upstream, ports_trees)
+
+    left, right = DISTROS[args.left], DISTROS[args.right]
+    extras, seen = [], {args.left, args.right}
+    for key in args.extra:
+        if key not in seen:
+            seen.add(key)
+            extras.append(DISTROS[key])
+    extras += discovered
+    data = load_distros((left, right, *extras), args)
+    if args.ports and left.key == "tumbleweed":
+        add_ports(data, left, ports_trees, args)
+    view = build_view(left, right, extras, data, args, maint, upstream)
+    rows = filter_rows(view["rows"], args)
+
+    # Closed in the finally below; a `with` here would have to wrap the whole
+    # emit block twice over, once per branch.
+    out = open(args.output, "w", encoding="utf-8") if args.output else sys.stdout  # noqa: SIM115
+    try:
+        write_view(view, rows, args.format, out, args.maintainers)
+    finally:
+        if args.output:
+            out.close()
+    if not args.quiet:
+        print_summary(view, rows)
+    return 0
+
+
+def leaps_known(discovered) -> list:
+    """Every Leap this run knows of, oldest first: the built-in ones plus
+    whatever --discover found."""
+    leaps = [d for d in (*DISTROS.values(), *discovered) if release(d)[0] == "Leap"]
+    return sorted(leaps, key=lambda d: release(d)[1])
+
+
+def site_pages(leaps) -> list:
+    """(html, left, right, extras) for the two pages of the site.
+
+    Tumbleweed vs the newest Leap, as index.html, with every older Leap as a
+    column; and the newest Leap vs the one before it, the upgrade people are
+    about to do.  When 16.2 turns up, both move on to it by themselves.
+    """
+    tw = DISTROS["tumbleweed"]
+    pages = [("index.html", tw, leaps[-1], leaps[-2::-1])]
+    if len(leaps) > 1:
+        old, new = leaps[-2], leaps[-1]
+        pages.append((f"{old.key}-vs-{new.key}.html", old, new, []))
+    return pages
+
+
+def _nav_label(left: Distro, right: Distro) -> str:
+    if release(left)[0] == release(right)[0]:
+        # Leap 16.0 → 16.1 — an upgrade path, so say it like one.
+        return f"{left.label} → {' '.join(right.label.split()[1:])}"
+    return f"{left.label} vs {right.label}"
+
+
+def build_site(args, discovered, maint, upstream, ports_trees) -> int:
+    leaps = leaps_known(discovered)
+    pages = site_pages(leaps)
+    os.makedirs(args.site, exist_ok=True)
+    data = load_distros((DISTROS["tumbleweed"], *leaps), args)
+    if args.ports:
+        add_ports(data, DISTROS["tumbleweed"], ports_trees, args)
+    for html_name, left, right, extras in pages:
+        nav = " · ".join(
+            f'<strong aria-current="page">{html.escape(_nav_label(lft, rgt))}</strong>'
+            if name == html_name else
+            f'<a href="{html.escape(name)}">{html.escape(_nav_label(lft, rgt))}</a>'
+            for name, lft, rgt, _x in pages
+        )
+        # Repology and the ports are both about Tumbleweed, so only the page
+        # with Tumbleweed on it gets them.
+        view = build_view(left, right, extras, data, args, maint,
+                          upstream if left.key == "tumbleweed" else None)
+        rows = view["rows"]
+        outputs = [(html_name, "html")]
+        if html_name == "index.html":
+            # The full data set: Tumbleweed, upstream and every Leap as
+            # columns, so the Leap-vs-Leap page needs no files of its own.
+            outputs += [("diff.json", "json"), ("diff.csv", "csv")]
+        for name, fmt in outputs:
+            with open(os.path.join(args.site, name), "w", encoding="utf-8") as out:
+                write_view(view, rows, fmt, out, True, nav=nav)
+        if not args.quiet:
+            print(f"\n{html_name}:", file=sys.stderr, end="")
+            print_summary(view, rows)
+    return 0
+
+
+def load_distros(distros, args) -> dict:
+    """Source packages per distro key, each index fetched and parsed once."""
     data = {}
-    for distro in (left, right, *extras):
+    for distro in distros:
+        if distro.key in data:
+            continue
         pkgs: dict = {}
         for repo in distro.repos:
             path = fetch(repo, args.quiet, args.refresh)
@@ -1388,21 +1479,48 @@ def main(argv=None) -> int:
                 print(f"parsing {path} ({distro.label} {repo.name})…", file=sys.stderr)
             parse_archives(path, repo.name, pkgs)
         data[distro.key] = pkgs
+    return data
 
-    if args.ports:
-        # Strictly a lookaside for the reference distro: a name the x86_64 media
-        # already have keeps the version they ship, so nothing that is on the
-        # page today can be moved by a port.  What it adds is the two kinds of
-        # package the x86_64 view gets wrong — the arch-specific ones (yast2-s390,
-        # u-boot, …) that never appear as Only-in-Tumbleweed rows at all, and the
-        # ones that read as Only-in-Leap purely because Leap builds them on an
-        # architecture we were not looking at.
-        ports = fetch_ports(ports_trees, args.quiet, args.refresh)
-        added = {n: v for n, v in ports.items() if n not in data[left.key]}
-        data[left.key].update(added)
-        if not args.quiet:
-            print(f"ports lookaside: {len(added)} source packages "
-                  f"{left.label} has nowhere else", file=sys.stderr)
+
+def add_ports(data, left, ports_trees, args) -> None:
+    """Strictly a lookaside for the reference distro.
+
+    A name the x86_64 media already have keeps the version they ship, so
+    nothing that is on the page today can be moved by a port.  What it adds is
+    the two kinds of package the x86_64 view gets wrong — the arch-specific
+    ones (yast2-s390, u-boot, …) that never appear as Only-in-Tumbleweed rows
+    at all, and the ones that read as Only-in-Leap purely because Leap builds
+    them on an architecture we were not looking at.
+    """
+    ports = fetch_ports(ports_trees, args.quiet, args.refresh)
+    added = {n: v for n, v in ports.items() if n not in data[left.key]}
+    data[left.key].update(added)
+    if not args.quiet:
+        print(f"ports lookaside: {len(added)} source packages "
+              f"{left.label} has nowhere else", file=sys.stderr)
+
+
+def build_view(left, right, extras, data, args, maint, upstream) -> dict:
+    """Compare one pair of distros; everything an output format needs."""
+    # Newest first: an older Leap is the least interesting column, so it ends
+    # up furthest from the versions the diff is actually about.  Sorting on the
+    # numbers rather than the label keeps a 16.10 above 16.9.
+    extras = sorted(
+        extras,
+        key=lambda d: tuple(int(n) for n in re.findall(r"\d+", d.label)) or (0,),
+        reverse=True,
+    )
+    # Newest first, left to right: upstream, then the reference distro, then
+    # the compared one, then any older release.
+    vcols = [("left", left.label), ("right", right.label)]
+    vcols += [(f"x{i}", d.label) for i, d in enumerate(extras)]
+    if upstream is not None:
+        vcols.insert(0, ("up", "Upstream"))
+    # Releases `right` replaces: Leap 16.0 for a 16.1 page, whether it came in
+    # as --left or as an extra column.  Their presence is what puts Downgrade
+    # on the menu, as an upstream column does Perfection.
+    older = predecessors(right, (left, *extras))
+    st = statuses(left, right, upstream is not None, older)
 
     rows = compare(
         data[left.key],
@@ -1430,14 +1548,19 @@ def main(argv=None) -> int:
             sum(1 for r in rows if r["extras"][i]["version"]) for i in range(len(extras))
         ],
     }
-    if args.ports:
+    if args.ports and left.key == "tumbleweed":
         totals["ports"] = sum(1 for r in rows if r.get("ports"))
     if upstream is not None:
         totals["upstream_outdated"] = sum(
             1 for r in rows
             if r["left_version"] and r["up"] and r["up"] != r["left_version"]
         )
+    with_maint_column(rows)
+    return {"left": left, "right": right, "extras": extras, "vcols": vcols,
+            "st": st, "rows": rows, "counts": counts, "totals": totals}
 
+
+def filter_rows(rows, args) -> list:
     if args.only:
         wanted = [o.lower() for o in args.only]
         rows = [r for r in rows if any(w in r["status"].lower() for w in wanted)]
@@ -1447,58 +1570,57 @@ def main(argv=None) -> int:
     if args.maintainer:
         who = args.maintainer.lower()
         rows = [r for r in rows if any(who in m.lower() for m in r["maintainers"])]
-    with_maint_column(rows)
+    return rows
 
-    # Closed in the finally below; a `with` here would have to wrap the whole
-    # emit block twice over, once per branch.
-    out = open(args.output, "w", encoding="utf-8") if args.output else sys.stdout  # noqa: SIM115
-    try:
-        if args.format == "table":
-            emit_table(rows, vcols, out, args.maintainers)
-        elif args.format == "md":
-            emit_markdown(rows, vcols, out, args.maintainers)
-        elif args.format == "csv":
-            emit_csv(rows, vcols, out, args.maintainers)
-        elif args.format == "json":
-            emit_json(rows, left, right, extras, counts, out, totals)
-        elif args.format == "html":
-            emit_html(rows, left, right, extras, vcols, counts, out, totals, st)
-    finally:
-        if args.output:
-            out.close()
 
-    if not args.quiet:
-        per_distro = ", ".join(
-            f"{d.label} {n}"
-            for d, n in zip(
-                (left, right, *extras),
-                (totals["left"], totals["right"], *totals["extras"]),
-            )
+def write_view(view, rows, fmt, out, maintainers, nav="") -> None:
+    v = view
+    if fmt == "table":
+        emit_table(rows, v["vcols"], out, maintainers)
+    elif fmt == "md":
+        emit_markdown(rows, v["vcols"], out, maintainers)
+    elif fmt == "csv":
+        emit_csv(rows, v["vcols"], out, maintainers)
+    elif fmt == "json":
+        emit_json(rows, v["left"], v["right"], v["extras"], v["counts"], out,
+                  v["totals"])
+    elif fmt == "html":
+        emit_html(rows, v["left"], v["right"], v["extras"], v["vcols"],
+                  v["counts"], out, v["totals"], v["st"], nav=nav)
+
+
+def print_summary(view, rows) -> None:
+    totals, counts = view["totals"], view["counts"]
+    per_distro = ", ".join(
+        f"{d.label} {n}"
+        for d, n in zip(
+            (view["left"], view["right"], *view["extras"]),
+            (totals["left"], totals["right"], *totals["extras"]),
         )
-        behind = (
-            f", {totals['upstream_outdated']} behind upstream"
-            if "upstream_outdated" in totals
-            else ""
-        )
-        if "ports" in totals:
-            behind = f", {totals['ports']} only in ports" + behind
+    )
+    behind = (
+        f", {totals['upstream_outdated']} behind upstream"
+        if "upstream_outdated" in totals
+        else ""
+    )
+    if "ports" in totals:
+        behind = f", {totals['ports']} only in ports" + behind
+    print(
+        f"\n{totals['total']} source packages "
+        f"({per_distro}, {totals['both']} in both{behind}): "
+        + ", ".join(f"{v} {k}" for k, v in counts.items()),
+        file=sys.stderr,
+    )
+    norm = collections.Counter(
+        rule for r in rows for rule in r.get("normalized", {}).get("rules", ())
+    )
+    if norm:
         print(
-            f"\n{totals['total']} source packages "
-            f"({per_distro}, {totals['both']} in both{behind}): "
-            + ", ".join(f"{v} {k}" for k, v in counts.items()),
+            f"{sum(1 for r in rows if r.get('normalized'))} rows carry a version "
+            "rewritten for comparison: "
+            + ", ".join(f"{v} {k}" for k, v in norm.most_common()),
             file=sys.stderr,
         )
-        norm = collections.Counter(
-            rule for r in rows for rule in r.get("normalized", {}).get("rules", ())
-        )
-        if norm:
-            print(
-                f"{sum(1 for r in rows if r.get('normalized'))} rows carry a version "
-                "rewritten for comparison: "
-                + ", ".join(f"{v} {k}" for k, v in norm.most_common()),
-                file=sys.stderr,
-            )
-    return 0
 
 
 if __name__ == "__main__":

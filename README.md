@@ -235,9 +235,8 @@ Compare the two Leaps directly to see what changes for somebody upgrading:
 With 16.0 as the reference, "behind the reference" and "downgrade" mean the
 same thing, so there is no `Older-in-Leap` here: the statuses are
 `Downgrade-in-Leap`, `Newer-in-Leap` (updated, the normal case), `Same`,
-`Only-in-Leap160` (dropped in 16.1) and `Only-in-Leap` (new in 16.1). The CI
-publishes this as
-[`leap160-vs-leap161.html`](https://opensuse.github.io/osdiff/leap160-vs-leap161.html).
+`Only-in-Leap160` (dropped in 16.1) and `Only-in-Leap` (new in 16.1). The
+published site carries this as its second page (see below).
 
 ## 🔭 Upstream versions from Repology
 
@@ -307,6 +306,7 @@ neither needs the diff to change shape.
 --with-release          compare the rpm release too
 --refresh               re-check upstream for newer ARCHIVES indexes
 -o FILE                 write output to FILE
+--site DIR              build the published site (both pages + full data) into DIR
 -q                      no progress/summary on stderr
 ```
 
@@ -356,6 +356,17 @@ no secrets and no dependencies. The runner has no `python3-rpm`, so osdiff uses
 its built-in `rpmvercmp`, which is verified to agree with rpm's `labelCompare`
 on every package in the current data set.
 
+It is a single `--site` run:
+
+```sh
+./osdiff.py --site _site --discover --repology --ports --refresh
+```
+
+which loads every index once and writes the two pages, linked to each other in
+their headers, plus the full data set. Both pages follow the newest Leap, so
+when `--discover` finds 16.2 the site becomes Tumbleweed vs 16.2 and 16.1 vs
+16.2 with no commit here.
+
 One-time setup after pushing: in the repository's **Settings**, open **Pages**
 and set **Source** to **GitHub Actions**. Nothing else is needed; the workflow
 builds the page and uploads it itself, so there is no `gh-pages` branch and no
@@ -365,17 +376,17 @@ The deployed site contains:
 
 | Path | What |
 | --- | --- |
-| [`index.html`](https://opensuse.github.io/osdiff/) | the interactive table (self-contained, ~2 MB) |
-| [`leap160-vs-leap161.html`](https://opensuse.github.io/osdiff/leap160-vs-leap161.html) | Leap 16.0 vs Leap 16.1, for upgrade regressions |
-| [`diff.json`](https://opensuse.github.io/osdiff/diff.json) / [`diff.json.gz`](https://opensuse.github.io/osdiff/diff.json.gz) | full data set including per-package repos and arches |
-| [`diff.csv`](https://opensuse.github.io/osdiff/diff.csv) | flat table with maintainers |
+| [`index.html`](https://opensuse.github.io/osdiff/) | Tumbleweed vs the newest Leap, older Leaps as columns (self-contained, ~2 MB) |
+| [`leap160-vs-leap161.html`](https://opensuse.github.io/osdiff/leap160-vs-leap161.html) | the newest Leap vs the previous one, for upgrade regressions (named after the pair) |
+| [`diff.json`](https://opensuse.github.io/osdiff/diff.json) / [`diff.json.gz`](https://opensuse.github.io/osdiff/diff.json.gz) | full data set: upstream, Tumbleweed and every Leap, with per-package repos and arches |
+| [`diff.csv`](https://opensuse.github.io/osdiff/diff.csv) | the same as a flat table, with maintainers |
 
 The ARCHIVES indexes are never committed, since `.gitignore` keeps them out. CI
 caches the compressed ones between runs and passes `--refresh`, so a scheduled
 rebuild normally costs fifteen HEAD requests for the indexes plus eight for
 `--discover`, and downloads only what changed upstream. A cold cache pulls
 ~870 MB, ~510 MB of which is the nine ports indexes; those are the part that
-actually moves most days, so drop `--ports` from `OSDIFF_COLUMNS` if that
+actually moves most days, so drop `--ports` from the workflow if that
 traffic ever becomes a problem. The Repology cache rides along in the same cache
 entry, which is what keeps that fetch weekly rather than nightly.
 

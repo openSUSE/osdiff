@@ -47,6 +47,8 @@
   p.breakdown span { font-weight: 600; }
   a { color: var(--accent); text-underline-offset: 2px; }
   a:hover { color: var(--plum-purple); }
+  nav.pages { margin: 0 0 .75rem; color: var(--muted); }
+  nav.pages strong { color: var(--fg); }
   footer { margin-top: 2.5rem; padding-top: 1rem; border-top: 2px solid var(--geeko-green);
            color: var(--muted); font-size: .85rem; }
   footer ul { margin: .4rem 0 0; padding-left: 1.2rem; }
@@ -116,6 +118,7 @@
      <a href="__PROJECT__#readme">README</a> ·
      <a href="__PROJECT__">source on GitHub</a></p>
 </header>
+__NAV__
 <p class="sub">__SUB__</p>
 <p class="sub breakdown">__BREAKDOWN__</p>
 <details class="legend">
@@ -142,8 +145,7 @@
      __PORTSNOTE__</p>
   <p>Data:</p>
   <ul>__SOURCES__
-    <li>Downloads: <a href="diff.json">diff.json</a> ·
-        <a href="diff.json.gz">diff.json.gz</a> · <a href="diff.csv">diff.csv</a></li>
+    <li>Downloads: __DOWNLOADS__</li>
   </ul>
 </footer>
 <script>
