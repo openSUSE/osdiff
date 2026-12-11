@@ -21,13 +21,6 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      # --ports is a correctness fix, not a nicety: without it ~27 packages
-      # Tumbleweed only builds for aarch64/s390x/… read as Only-in-Leap, which
-      # is simply false, and ~190 arch-specific ones never appear at all.  It
-      # costs ~510 MB more per run once the ports snapshots move; drop the flag
-      # here if that ever becomes a problem for the mirrors.
-      OSDIFF_COLUMNS: --extra leap160 --discover --repology --ports
     steps:
       - uses: actions/checkout@v4
 
@@ -61,23 +54,22 @@ jobs:
 
       # No python3-rpm on the runner, so osdiff falls back to its own
       # rpmvercmp; it is verified to agree with rpm's labelCompare.
-      # Split per command so a failure names the step that broke.
       #
-      # --extra leap160 adds the previous Leap as a column; --discover picks up
-      # a 16.2 (…16.9) on the day its repository appears, so the published
-      # table gains the next Leap without a commit here; --repology adds the
-      # upstream column, refetched weekly off the cache above.  Every output
-      # must be built with the same columns, hence the shared OSDIFF_COLUMNS.
-      - name: Build index.html (refreshes the indexes)
-        run: |
-          mkdir -p _site
-          python3 osdiff.py $OSDIFF_COLUMNS --refresh --format html -o _site/index.html
-
-      - name: Build diff.json
-        run: python3 osdiff.py $OSDIFF_COLUMNS --format json -o _site/diff.json --quiet
-
-      - name: Build diff.csv
-        run: python3 osdiff.py $OSDIFF_COLUMNS --format csv -o _site/diff.csv --maintainers --quiet
+      # --site writes both pages and the full data set in one go, parsing
+      # every index once: index.html is Tumbleweed vs the newest Leap (older
+      # Leaps as columns), leapX-vs-leapY.html the newest Leap vs the previous
+      # one, and diff.json/diff.csv everything.  --discover picks up a 16.2
+      # (…16.9) on the day its repository appears, and both pages move on to
+      # it without a commit here; --repology adds the upstream column,
+      # refetched weekly off the cache above.
+      #
+      # --ports is a correctness fix, not a nicety: without it ~27 packages
+      # Tumbleweed only builds for aarch64/s390x/… read as Only-in-Leap, which
+      # is simply false, and ~190 arch-specific ones never appear at all.  It
+      # costs ~510 MB more per run once the ports snapshots move; drop the flag
+      # if that ever becomes a problem for the mirrors.
+      - name: Build the site (refreshes the indexes)
+        run: python3 osdiff.py --site _site --discover --repology --ports --refresh
 
       - name: Compress and check the output
         run: |
@@ -90,6 +82,10 @@ jobs:
           grep -q '"n": {' _site/index.html  # normalized versions still marked
           grep -q 'Perfection' _site/index.html
           grep -q '"p": "' _site/index.html   # ports lookaside still landing
+          grep -q 'Downgrade-in-Leap' _site/index.html
+          ls _site/leap*-vs-leap*.html          # the Leap upgrade page
+          grep -q 'Downgrade-in-Leap' _site/leap*-vs-leap*.html
+          grep -q 'class="pages"' _site/index.html  # pages link each other
           ls -la _site
 
       - uses: actions/upload-pages-artifact@v3

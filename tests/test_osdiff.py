@@ -203,6 +203,195 @@ class StatusLegend(unittest.TestCase):
         self.assertIn("✦", hints[st["perfect"]])
 
 
+class DowngradeStatus(unittest.TestCase):
+    """Leap 16.1 behind Leap 16.0 means upgrading moves the package backwards."""
+
+    TW = osdiff.Distro("tumbleweed", "Tumbleweed", "TW", [])
+    NEW = osdiff.Distro("leap161", "Leap 16.1", "Leap", [])
+    OLD = osdiff.Distro("leap160", "Leap 16.0", "Leap160", [])
+    NEXT = osdiff.Distro("leap162", "Leap 16.2", "Leap162", [])
+
+    # name: (Tumbleweed, 16.1, 16.0); None means not shipped there
+    PKGS = {
+        "regressed": ("3.0", "1.0", "2.0"),       # the case this is for
+        "regressed-but-ahead": ("1.0", "1.5", "2.0"),  # still worse than Newer
+        "behind-tw-only": ("3.0", "2.0", "2.0"),  # ordinary Older
+        "moved-on": ("3.0", "3.0", "2.0"),
+        "new-in-161": ("3.0", "3.0", None),
+        "dropped-in-161": ("3.0", None, "2.0"),
+    }
+
+    @staticmethod
+    def side(pkgs, i):
+        return {n: {vs[i]: Package(n, vs[i], "1")}
+                for n, vs in pkgs.items() if vs[i] is not None}
+
+    def test_predecessors(self):
+        cands = (self.TW, self.OLD, self.NEXT)
+        self.assertEqual(osdiff.predecessors(self.NEW, cands), [self.OLD])
+        self.assertEqual(osdiff.predecessors(self.TW, cands), [])
+        self.assertEqual(osdiff.predecessors(self.OLD, cands), [])
+
+    def test_tw_vs_161_with_160_column(self):
+        older = osdiff.predecessors(self.NEW, (self.TW, self.OLD))
+        st = osdiff.statuses(self.TW, self.NEW, False, older)
+        old = self.side(self.PKGS, 2)
+        rows = osdiff.compare(self.side(self.PKGS, 0), self.side(self.PKGS, 1),
+                              [(self.OLD, old)], False, st, {}, None,
+                              [(self.OLD, old)])
+        got = {r["name"]: r["status"] for r in rows}
+        self.assertEqual(got["regressed"], "Downgrade-in-Leap")
+        self.assertEqual(got["regressed-but-ahead"], "Downgrade-in-Leap")
+        self.assertEqual(got["behind-tw-only"], "Older-in-Leap")
+        self.assertEqual(got["moved-on"], "Same")
+        self.assertEqual(got["new-in-161"], "Same")
+        self.assertEqual(got["dropped-in-161"], "Only-in-TW")
+        down = {r["name"]: r.get("downgrade_from") for r in rows}
+        self.assertEqual(down["regressed"], ["leap160"])
+        self.assertIsNone(down["moved-on"])
+
+    def test_160_vs_161(self):
+        # With 16.0 as --left, "behind the reference" and "downgrade" are the
+        # same thing, so Older leaves the vocabulary rather than never match.
+        older = osdiff.predecessors(self.NEW, (self.OLD,))
+        st = osdiff.statuses(self.OLD, self.NEW, False, older)
+        self.assertNotIn("older", st)
+        old = self.side(self.PKGS, 2)
+        rows = osdiff.compare(old, self.side(self.PKGS, 1), [], False, st, {},
+                              None, [(self.OLD, old)])
+        got = {r["name"]: r["status"] for r in rows}
+        self.assertEqual(got["regressed"], "Downgrade-in-Leap")
+        self.assertEqual(got["behind-tw-only"], "Same")
+        self.assertEqual(got["moved-on"], "Newer-in-Leap")
+        self.assertEqual(got["new-in-161"], "Only-in-Leap")
+        self.assertEqual(got["dropped-in-161"], "Only-in-Leap160")
+        self.assertTrue(set(got.values()) <= set(st.values()))
+
+    def test_absent_without_an_older_release(self):
+        self.assertNotIn("downgrade", osdiff.statuses(self.TW, self.NEW))
+
+    def test_legend_covers_it(self):
+        import io
+        for left, extras in ((self.TW, [self.OLD]), (self.OLD, [])):
+            older = osdiff.predecessors(self.NEW, (left, *extras))
+            st = osdiff.statuses(left, self.NEW, True, older)
+            out = io.StringIO()
+            totals = {"total": 1, "left": 1, "right": 1, "both": 1,
+                      "extras": [1] * len(extras)}
+            osdiff.emit_html([], left, self.NEW, extras,
+                             [("left", left.label), ("right", "Leap 16.1")],
+                             dict.fromkeys(st.values(), 1), out, totals, st)
+            page = out.getvalue()
+            hints = json.loads(re.search(r"const HINTS = (\{.*?\});", page).group(1))
+            self.assertEqual(sorted(hints), sorted(st.values()))
+            self.assertIn("Leap 16.0", hints["Downgrade-in-Leap"])
+            self.assertIn(">Downgrade-in-Leap</dt>", page)
+
+
+class VersionScheme(unittest.TestCase):
+    """Flag a verdict reached across two version schemes, and nothing else."""
+
+    def test_kinds(self):
+        vs = osdiff.version_scheme
+        for v in ("7.1.2+git942", "1.1785509059.165d3b6", "2.1.6+git9.g60a2898",
+                  "2.24.0.g1322884", "0~20241220.8344124", "4.5.1+20241102",
+                  "5.1795755868.789af64c"):
+            self.assertEqual(vs(v), "snapshot", v)
+        for v in ("20240425", "2026.08.19", "2026e", "20261022.00"):
+            self.assertEqual(vs(v), "date", v)
+        for v in ("48.0+leap", "2.31.5810.102+backports"):
+            self.assertEqual(vs(v), "local suffix", v)
+        # Ordinary versions must stay ordinary: no hash in `0.99.beta20`, no
+        # year in `2609+1`, no timestamp in an 8-digit build number.
+        for v in ("6.2.6", "48.0", "0.99.beta20", "2609", "3.13.16", "1.36.2",
+                  "26.8.3.1", "9+953", "1.4.1+5"):
+            self.assertEqual(vs(v), "release", v)
+
+    def test_change(self):
+        def sc(a, b):
+            return osdiff.scheme_change(Package("x", a, "1"), Package("x", b, "1"))
+        self.assertEqual(sc("7.1.2+git942", "6.2.6"),
+                         "7.1.2+git942 is a snapshot, 6.2.6 a release")
+        self.assertTrue(sc("48.0+leap", "48.0"))
+        # Same scheme on both sides, however noisy: no flag.
+        self.assertEqual(sc("3.4.8+git0.1b15b69ac", "3.4.7+git57.0faeaeda6"), "")
+        self.assertEqual(sc("20260616", "20240425"), "")
+        self.assertEqual(sc("153.8.0", "153.7.0"), "")
+        # A local suffix only matters where it *is* the difference.
+        self.assertEqual(sc("48.3", "48.4+backports"), "")
+
+    def test_rows_carry_it_and_only_filters_on_it(self):
+        tw = osdiff.Distro("tumbleweed", "Tumbleweed", "TW", [])
+        leap = osdiff.Distro("leap161", "Leap 16.1", "Leap", [])
+        old = osdiff.Distro("leap160", "Leap 16.0", "Leap160", [])
+        st = osdiff.statuses(tw, leap, False, [old])
+
+        def pkgs(**vs):
+            return {n: {v: Package(n, v, "1")} for n, v in vs.items()}
+        o = pkgs(gdm="48.0+leap", vlc="3.0.24")
+        rows = osdiff.compare(pkgs(gdm="49.1", vlc="3.0.24"),
+                              pkgs(gdm="48.0", vlc="3.0.23"),
+                              [(old, o)], False, st, {}, None, [(old, o)])
+        by = {r["name"]: r for r in rows}
+        # gdm is judged against 16.0's 48.0+leap, which is where it differs.
+        self.assertEqual(by["gdm"]["status"], "Downgrade-in-Leap")
+        self.assertIn("48.0+leap is a local suffix", by["gdm"]["scheme"])
+        self.assertNotIn("scheme", by["vlc"])
+        args = type("A", (), {"only": ["scheme"], "grep": None, "maintainer": None})
+        self.assertEqual([r["name"] for r in osdiff.filter_rows(rows, args)], ["gdm"])
+
+
+class Site(unittest.TestCase):
+    """--site: Tumbleweed vs the newest Leap, and the newest Leap vs the last."""
+
+    NEXT = osdiff.Distro("leap162", "Leap 16.2", "Leap162", [])
+
+    def test_pages_follow_the_newest_leap(self):
+        leaps = osdiff.leaps_known([self.NEXT])
+        self.assertEqual([d.key for d in leaps], ["leap160", "leap161", "leap162"])
+        pages = osdiff.site_pages(leaps)
+        self.assertEqual(
+            [(h, lft.key, rgt.key, [d.key for d in x]) for h, lft, rgt, x in pages],
+            [("index.html", "tumbleweed", "leap162", ["leap161", "leap160"]),
+             ("leap161-vs-leap162.html", "leap161", "leap162", [])])
+
+    def test_builds_both_pages_and_the_full_data(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        def pkgs(**vs):
+            return {n: {v: Package(n, v, "1")} for n, v in vs.items()}
+        data = {
+            "tumbleweed": pkgs(a="3.0", b="2.0"),
+            "leap161": pkgs(a="1.0", b="2.0"),
+            "leap160": pkgs(a="2.0", c="1.0"),
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(osdiff, "load_distros", return_value=data), \
+                mock.patch.object(osdiff, "fetch_maintainers", return_value={}):
+            self.assertEqual(osdiff.main(["--site", tmp, "-q"]), 0)
+            self.assertEqual(sorted(os.listdir(tmp)), [
+                "diff.csv", "diff.json", "index.html", "leap160-vs-leap161.html"])
+            with open(os.path.join(tmp, "diff.json")) as fh:
+                full = json.load(fh)
+            self.assertEqual([d["key"] for d in full["extras"]], ["leap160"])
+            status = {r["name"]: r["status"] for r in full["packages"]}
+            self.assertEqual(status["a"], "Downgrade-in-Leap")
+            with open(os.path.join(tmp, "leap160-vs-leap161.html")) as fh:
+                leap = fh.read()
+            self.assertIn('<a href="index.html">Tumbleweed vs Leap 16.1</a>', leap)
+            self.assertIn('aria-current="page">Leap 16.0 → 16.1<', leap)
+            self.assertIn('href="diff.csv"', leap)
+
+    def test_rejects_single_page_options(self):
+        import contextlib
+        import io
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            osdiff.main(["--site", "x", "--right", "leap160"])
+
+
 class ResolvePorts(unittest.TestCase):
     def test_all(self):
         self.assertEqual(osdiff.resolve_ports("all"), list(osdiff.PORTS_TREES))

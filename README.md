@@ -124,6 +124,7 @@ Every row carries one greppable status. The first word is always the same, so
 | Status | Meaning | On the page |
 | --- | --- | --- |
 | `Perfection` | level with Tumbleweed *and* with upstream | geeko green, bold, ✦ |
+| `Downgrade-in-Leap` | Leap 16.1 is behind Leap 16.0, so upgrading goes backwards | radish red, bold, ↓ |
 | `Older-in-Leap` | Leap is behind Tumbleweed | radish red |
 | `Newer-in-Leap` | Leap is ahead | orange |
 | `Same` | same as Tumbleweed, but something newer exists | geeko green |
@@ -139,12 +140,21 @@ current and 1042 that merely match Tumbleweed, so `--only same` means
 something sharper once upstream is in play, and `--only same --only perfect`
 gets the old set back.
 
+`Downgrade-in-Leap` only exists when an older Leap is on the page (`--extra
+leap160`, or `--left leap160`, see below). It marks a package where 16.1 ships
+an older version than 16.0, so a `zypper dup` from 16.0 to 16.1 downgrades it
+and everybody who upgrades carries the regression until a maintenance update
+fixes it. It outranks the comparison with Tumbleweed: such a row is taken out
+of `Older`/`Same`/`Newer`, and the JSON export says which release it is behind
+in `downgrade_from`. Both Leap repositories carry their released updates, so
+the check is against 16.0 as it is today, not as it was at GA.
+
 `Newer-in-Leap` is orange rather than red because it is a question, not a
 failure: Leap being ahead of Tumbleweed is usually fine, but it is also what a
 submission that skipped Factory first looks like, so those 13 rows are the ones
 worth a look. Hovering any status on the page spells this out.
 
-Extra columns do not get statuses of their own: one per side beats one per
+Apart from `Downgrade-in-Leap`, extra columns do not get statuses of their own: one per side beats one per
 release, and the version columns already say which Leap has what. So
 `Only-in-Leap` covers a package any Leap column has, and `Only-in-TW` a package
 the compared Leap lost even if an older one still ships it (33 packages are in
@@ -188,6 +198,29 @@ ordinary elsewhere: `lua53-cliargs` 3.02 is 3.02, not perl's 3.20.0.
 python3 -m unittest discover -v -s tests
 ```
 
+### 🏷️ Flagged, not rewritten: different schemes
+
+Some pairs are not one scheme written two ways but two different schemes: a
+git snapshot against a release (`hashcat` 7.1.2+git942 vs 6.2.6), a date
+against a version number, or a local suffix that is the only difference
+(`gdm` 48.0+leap vs 48.0). There is no right way to rewrite those, and rpm,
+and so zypper, acts on its own order anyway, so the status stands, but the row
+is **flagged**: a `scheme` badge next to the status on the page (hover it for
+which kind is which), a *Version scheme differs* entry in the status filter, a
+`scheme` field in the JSON, a `scheme` column in the CSV, and `--only scheme`
+on the command line.
+
+Each version is classified as a **snapshot** (a `git`/`svn`/… marker, a 7+
+character hex hash mixing letters and digits or `git describe`'s `g…` form,
+a 9+ digit timestamp, or a `YYYYMMDD` stamp after the first component), a
+**date** (starts with a 19xx/20xx year), a **local suffix** (`+leap`,
+`+backports`) or a plain **release**, and the flag goes up when the two
+versions behind the status differ. That is right against left, or for a
+`Downgrade-in-Leap`, right against the older release. A local suffix only
+counts where it is the whole difference: `48.3` vs `48.4+backports` is not
+flagged. Leap 16.0 vs 16.1 has 17 such rows, 3 of them downgrades (`gdm`,
+`hashcat`, `xterm-console`).
+
 The 13 remaining `Newer-in-Leap` rows are genuine: Leap really does ship a
 newer knot, yast2-bootloader, xdg-utils and so on, mostly from SLES.
 
@@ -213,6 +246,20 @@ script has no entry for (16.2 … 16.9) and adds every one that is already
 published as an extra column. An unreleased version costs a single 404, so the
 CI job runs with `--extra leap160 --discover` and the page will grow a Leap
 16.2 column on the day that repository appears, with no commit needed here.
+
+### ⬆️ Leap 16.0 vs Leap 16.1
+
+Compare the two Leaps directly to see what changes for somebody upgrading:
+
+```sh
+./osdiff.py --left leap160 --right leap161 --only downgrade
+```
+
+With 16.0 as the reference, "behind the reference" and "downgrade" mean the
+same thing, so there is no `Older-in-Leap` here: the statuses are
+`Downgrade-in-Leap`, `Newer-in-Leap` (updated, the normal case), `Same`,
+`Only-in-Leap160` (dropped in 16.1) and `Only-in-Leap` (new in 16.1). The
+published site carries this as its second page (see below).
 
 ## 🔭 Upstream versions from Repology
 
@@ -282,6 +329,7 @@ neither needs the diff to change shape.
 --with-release          compare the rpm release too
 --refresh               re-check upstream for newer ARCHIVES indexes
 -o FILE                 write output to FILE
+--site DIR              build the published site (both pages + full data) into DIR
 -q                      no progress/summary on stderr
 ```
 
@@ -331,6 +379,17 @@ no secrets and no dependencies. The runner has no `python3-rpm`, so osdiff uses
 its built-in `rpmvercmp`, which is verified to agree with rpm's `labelCompare`
 on every package in the current data set.
 
+It is a single `--site` run:
+
+```sh
+./osdiff.py --site _site --discover --repology --ports --refresh
+```
+
+which loads every index once and writes the two pages, linked to each other in
+their headers, plus the full data set. Both pages follow the newest Leap, so
+when `--discover` finds 16.2 the site becomes Tumbleweed vs 16.2 and 16.1 vs
+16.2 with no commit here.
+
 One-time setup after pushing: in the repository's **Settings**, open **Pages**
 and set **Source** to **GitHub Actions**. Nothing else is needed; the workflow
 builds the page and uploads it itself, so there is no `gh-pages` branch and no
@@ -340,16 +399,17 @@ The deployed site contains:
 
 | Path | What |
 | --- | --- |
-| [`index.html`](https://opensuse.github.io/osdiff/) | the interactive table (self-contained, ~2 MB) |
-| [`diff.json`](https://opensuse.github.io/osdiff/diff.json) / [`diff.json.gz`](https://opensuse.github.io/osdiff/diff.json.gz) | full data set including per-package repos and arches |
-| [`diff.csv`](https://opensuse.github.io/osdiff/diff.csv) | flat table with maintainers |
+| [`index.html`](https://opensuse.github.io/osdiff/) | Tumbleweed vs the newest Leap, older Leaps as columns (self-contained, ~2 MB) |
+| [`leap160-vs-leap161.html`](https://opensuse.github.io/osdiff/leap160-vs-leap161.html) | the newest Leap vs the previous one, for upgrade regressions (named after the pair) |
+| [`diff.json`](https://opensuse.github.io/osdiff/diff.json) / [`diff.json.gz`](https://opensuse.github.io/osdiff/diff.json.gz) | full data set: upstream, Tumbleweed and every Leap, with per-package repos and arches |
+| [`diff.csv`](https://opensuse.github.io/osdiff/diff.csv) | the same as a flat table, with maintainers |
 
 The ARCHIVES indexes are never committed, since `.gitignore` keeps them out. CI
 caches the compressed ones between runs and passes `--refresh`, so a scheduled
 rebuild normally costs fifteen HEAD requests for the indexes plus eight for
 `--discover`, and downloads only what changed upstream. A cold cache pulls
 ~870 MB, ~510 MB of which is the nine ports indexes; those are the part that
-actually moves most days, so drop `--ports` from `OSDIFF_COLUMNS` if that
+actually moves most days, so drop `--ports` from the workflow if that
 traffic ever becomes a problem. The Repology cache rides along in the same cache
 entry, which is what keeps that fetch weekly rather than nightly.
 
