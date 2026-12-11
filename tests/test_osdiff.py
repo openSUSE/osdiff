@@ -288,6 +288,59 @@ class DowngradeStatus(unittest.TestCase):
             self.assertIn(">Downgrade-in-Leap</dt>", page)
 
 
+class VersionScheme(unittest.TestCase):
+    """Flag a verdict reached across two version schemes, and nothing else."""
+
+    def test_kinds(self):
+        vs = osdiff.version_scheme
+        for v in ("7.1.2+git942", "1.1785509059.165d3b6", "2.1.6+git9.g60a2898",
+                  "2.24.0.g1322884", "0~20241220.8344124", "4.5.1+20241102",
+                  "5.1795755868.789af64c"):
+            self.assertEqual(vs(v), "snapshot", v)
+        for v in ("20240425", "2026.08.19", "2026e", "20261022.00"):
+            self.assertEqual(vs(v), "date", v)
+        for v in ("48.0+leap", "2.31.5810.102+backports"):
+            self.assertEqual(vs(v), "local suffix", v)
+        # Ordinary versions must stay ordinary: no hash in `0.99.beta20`, no
+        # year in `2609+1`, no timestamp in an 8-digit build number.
+        for v in ("6.2.6", "48.0", "0.99.beta20", "2609", "3.13.16", "1.36.2",
+                  "26.8.3.1", "9+953", "1.4.1+5"):
+            self.assertEqual(vs(v), "release", v)
+
+    def test_change(self):
+        def sc(a, b):
+            return osdiff.scheme_change(Package("x", a, "1"), Package("x", b, "1"))
+        self.assertEqual(sc("7.1.2+git942", "6.2.6"),
+                         "7.1.2+git942 is a snapshot, 6.2.6 a release")
+        self.assertTrue(sc("48.0+leap", "48.0"))
+        # Same scheme on both sides, however noisy: no flag.
+        self.assertEqual(sc("3.4.8+git0.1b15b69ac", "3.4.7+git57.0faeaeda6"), "")
+        self.assertEqual(sc("20260616", "20240425"), "")
+        self.assertEqual(sc("153.8.0", "153.7.0"), "")
+        # A local suffix only matters where it *is* the difference.
+        self.assertEqual(sc("48.3", "48.4+backports"), "")
+
+    def test_rows_carry_it_and_only_filters_on_it(self):
+        tw = osdiff.Distro("tumbleweed", "Tumbleweed", "TW", [])
+        leap = osdiff.Distro("leap161", "Leap 16.1", "Leap", [])
+        old = osdiff.Distro("leap160", "Leap 16.0", "Leap160", [])
+        st = osdiff.statuses(tw, leap, False, [old])
+
+        def pkgs(**vs):
+            return {n: {v: Package(n, v, "1")} for n, v in vs.items()}
+        o = pkgs(gdm="48.0+leap", vlc="3.0.24")
+        rows = osdiff.compare(pkgs(gdm="49.1", vlc="3.0.24"),
+                              pkgs(gdm="48.0", vlc="3.0.23"),
+                              [(old, o)], False, st, {}, None, [(old, o)])
+        by = {r["name"]: r for r in rows}
+        # gdm is judged against 16.0's 48.0+leap, which is where it differs.
+        self.assertEqual(by["gdm"]["status"], "Downgrade-in-Leap")
+        self.assertIn("48.0+leap is a local suffix", by["gdm"]["scheme"])
+        self.assertNotIn("scheme", by["vlc"])
+        args = type("A", (), {"only": ["scheme"], "grep": None, "maintainer": None})
+        self.assertEqual([r["name"] for r in osdiff.filter_rows(rows, args)], ["gdm"])
+
+
 class Site(unittest.TestCase):
     """--site: Tumbleweed vs the newest Leap, and the newest Leap vs the last."""
 

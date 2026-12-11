@@ -142,6 +142,10 @@ __NAV__
      A <span class="norm-eg">dotted version</span> was rewritten before
      comparing — a CPAN decimal, a missing <code>~</code> before a pre-release
      or a stray <code>v</code>; hover it to see what it was compared as.
+     A <sup class="ports">scheme</sup> badge means the two versions behind the
+     status are written differently (a git snapshot against a release, a date
+     against a version number, a local <code>+leap</code> suffix), so rpm's
+     order may not be the real one; hover it for which.
      __PORTSNOTE__</p>
   <p>Data:</p>
   <ul>__SOURCES__
@@ -156,6 +160,7 @@ let rows = DATA, sortKey = null, sortDir = 1;
 // Version columns, left to right; the row keys they read.
 const VCOLS = __VCOLS__;
 const ONLY_LEFT = "__ONLY_LEFT__";
+const SCHEME = "__SCHEME_FILTER__";
 // What each status means, on hover — the orange one in particular is a
 // question rather than a verdict, and the tooltip is where that fits.
 const HINTS = __HINTS__;
@@ -168,7 +173,8 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function render() {
   const needle = q.value.toLowerCase(), status = st.value;
-  let view = rows.filter(r => (!status || r.status === status) &&
+  let view = rows.filter(r => (!status || r.status === status ||
+                               (status === SCHEME && r.sc)) &&
       (!needle || r.name.toLowerCase().includes(needle) ||
                   r.maint.toLowerCase().includes(needle)));
   if (sortKey) {
@@ -179,8 +185,13 @@ function render() {
   count.textContent = view.length.toLocaleString('en-US') + ' of ' +
                       rows.length.toLocaleString('en-US') + ' source packages';
   tb.innerHTML = view.map(r =>
-    `<tr><td class="status ${cls(r.status)}" title="${esc(HINTS[r.status] || '')}"` +
-    `>${esc(r.status)}</td><td>${esc(r.name)}</td>` +
+    // The status text sits in its own span, so the CSS marks (✦, ↓) follow
+    // the status and not the scheme badge after it.
+    `<tr><td class="status"><span class="${cls(r.status)}"` +
+    ` title="${esc(HINTS[r.status] || '')}">${esc(r.status)}</span>` +
+    (r.sc ? ` <sup class="ports" title="different version schemes: ${esc(r.sc)}` +
+            ` — the verdict may not mean what it says">scheme</sup>` : '') +
+    `</td><td>${esc(r.name)}</td>` +
     VCOLS.map(k => {
       // r.n[k] is what this cell was actually compared as; say so rather than
       // quietly showing one version and comparing another.

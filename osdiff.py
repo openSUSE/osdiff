@@ -359,6 +359,60 @@ def normalize_version(name: str, version: str) -> tuple:
     return v, tuple(rules)
 
 
+# --------------------------------------------------------------------------
+# version schemes
+# --------------------------------------------------------------------------
+#
+# Some differences are not a version being behind but two versions written in
+# different schemes: a git snapshot on one side and a release on the other, a
+# date against a semver, or a local `+leap` suffix only one side carries.  rpm
+# still orders them (and zypper still acts on that order), so the status
+# stands, but the row is flagged: the verdict may not mean what it says.
+
+_VCS_RE = re.compile(r"(?:^|[.+~_-])(?:git|svn|hg|bzr|cvs)", re.IGNORECASE)
+_DATE_RE = re.compile(r"^(?:19|20)\d{2}(?:[01]\d[0-3]\d)?(?!\d)")
+_LOCAL_RE = re.compile(r"\+(?!git|svn|hg|bzr|cvs)[a-zA-Z]", re.IGNORECASE)
+_TOKEN_SPLIT_RE = re.compile(r"[.+~_^-]")
+# A commit hash: 7+ hex characters mixing letters and digits, or `git
+# describe`'s g-prefixed form, which may happen to be all digits.
+_HASH_RE = re.compile(r"^(?:(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,}|g[0-9a-f]{7,})$")
+_TIMESTAMP_RE = re.compile(r"^\d{9,}$")
+# A YYYYMMDD stamp *after* the first component: 0~20241220.8344124.
+_STAMP_RE = re.compile(r"^(?:19|20)\d{2}[01]\d[0-3]\d$")
+
+
+def version_scheme(version: str) -> str:
+    """`snapshot`, `date`, `local suffix` or `release`, in that precedence.
+
+    Narrow on purpose, like the normalization rules: a hash must be 7+ hex
+    characters mixing letters and digits, a timestamp 9+ digits, a date must
+    *start* with a 19xx/20xx year.  `20240425` is a date; `2609+1` is not.
+    """
+    tokens = _TOKEN_SPLIT_RE.split(version)
+    if (_VCS_RE.search(version)
+            or any(_HASH_RE.match(t) or _TIMESTAMP_RE.match(t) for t in tokens)
+            or any(_STAMP_RE.match(t) for t in tokens[1:])):
+        return "snapshot"
+    if _DATE_RE.match(version):
+        return "date"
+    if _LOCAL_RE.search(version):
+        return "local suffix"
+    return "release"
+
+
+def scheme_change(a: Package, b: Package) -> str:
+    """`'7.1.2+git942' is a snapshot, '6.2.6' a release`, or '' if alike."""
+    sa, sb = version_scheme(a.version), version_scheme(b.version)
+    if sa == sb:
+        return ""
+    if {sa, sb} == {"local suffix", "release"} and (
+            a.version.split("+")[0] != b.version.split("+")[0]):
+        # 48.3 vs 48.4+backports: the suffix decides nothing.  48.0+leap vs
+        # 48.0 is the case worth flagging — there it *is* the difference.
+        return ""
+    return f"{a.version} is a {sa}, {b.version} a {sb}"
+
+
 def evr_cmp(a: Package, b: Package, with_release: bool) -> int:
     """Compare two packages, optionally including the release."""
     ra = a.release if with_release else ""
@@ -836,12 +890,15 @@ def compare(left: dict, right: dict, extras: list, with_release: bool,
             status = st["only_left"]
         else:
             status = st["only_right"]
-        down = []
+        down, base = [], (lp if lp and rp else None)
         if rp:
             for distro, pkgs in older:
                 ov = pkgs.get(name)
-                if ov and evr_cmp(rp, newest(ov, with_release), with_release) < 0:
+                op = newest(ov, with_release) if ov else None
+                if op and evr_cmp(rp, op, with_release) < 0:
                     down.append(distro.key)
+                    if len(down) == 1:
+                        base = op  # the release the downgrade is against
         if down:
             status = st["downgrade"]
         row = {
@@ -866,6 +923,12 @@ def compare(left: dict, right: dict, extras: list, with_release: bool,
             row["ports"] = sorted(lp.arches)
         if down:
             row["downgrade_from"] = down
+        # Flag a verdict reached across two version schemes, on whichever pair
+        # decided it: right against the older release for a Downgrade, right
+        # against left otherwise.
+        scheme = scheme_change(base, rp) if base else ""
+        if scheme:
+            row["scheme"] = scheme
         if upstream is not None:
             row["up"] = up or (lp.version if lp else "")
         # x0, x1, … are the flat columns the text formats and the page print;
@@ -910,7 +973,7 @@ def compare(left: dict, right: dict, extras: list, with_release: bool,
 
 def emit_table(rows, vcols, out, maintainers=False) -> None:
     cols = [
-        ("status", "STATUS", 16),
+        ("status", "STATUS", 18),
         ("name", "SOURCE-PACKAGE", 48),
     ] + [(key, label.upper(), 28) for key, label in vcols]
     if maintainers:
@@ -949,9 +1012,11 @@ def emit_markdown(rows, vcols, out, maintainers=False) -> None:
 def emit_csv(rows, vcols, out, maintainers=False) -> None:
     w = csv.writer(out)
     head = ["status", "source_package"] + [label for _key, label in vcols]
+    head.append("scheme")
     w.writerow(head + ["maintainers"] if maintainers else head)
     for r in rows:
         row = [r["status"], r["name"]] + [r[key] for key, _label in vcols]
+        row.append(r.get("scheme", ""))
         if maintainers:
             row.append(" ".join(r["maintainers"]))
         w.writerow(row)
@@ -1008,6 +1073,7 @@ def emit_json(rows, left, right, extras, counts, out, totals) -> None:
 # The page itself lives in templates/page.html, next to this script, so the
 # markup, CSS and JS can be edited (and syntax-highlighted) as what they are.
 # Placeholders are __UPPERCASE__ and every one of them must be filled.
+SCHEME_FILTER = "__scheme"  # the page's filter value for the scheme flag
 PAGE_TEMPLATE = Path(__file__).resolve().parent / "templates" / "page.html"
 _PLACEHOLDER_RE = re.compile(r"__([A-Z_]+)__")
 
@@ -1151,6 +1217,10 @@ def emit_html(rows, left, right, extras, vcols, counts, out, totals, st,
     )
     options = "".join(
         f'<option value="{html.escape(s)}">{html.escape(s)}</option>' for s in counts
+    ) + (
+        # Not a status but a flag across them, so it filters on its own key.
+        f'<option value="{SCHEME_FILTER}">Version scheme differs '
+        f"({sum(1 for r in rows if r.get('scheme')):,})</option>"
     )
     # Same order and same colours as the breakdown line above it, so the legend
     # reads as an expansion of the counts rather than a second list of statuses.
@@ -1169,6 +1239,7 @@ def emit_html(rows, left, right, extras, vcols, counts, out, totals, st,
             **({"n": {k: v for k, v in r["normalized"].items() if k != "rules"}}
                if r.get("normalized") else {}),
             **({"p": ", ".join(r["ports"])} if r.get("ports") else {}),
+            **({"sc": r["scheme"]} if r.get("scheme") else {}),
         }
         for r in rows
     ]
@@ -1224,6 +1295,7 @@ def emit_html(rows, left, right, extras, vcols, counts, out, totals, st,
         ),
         "OPTIONS": options,
         "ONLY_LEFT": html.escape(st["only_left"]),
+        "SCHEME_FILTER": SCHEME_FILTER,
         "PORTSNOTE": (
             f'A <sup class="ports">ports</sup> badge means {html.escape(left.label)} '
             "only builds that package for another architecture, so it is absent "
@@ -1284,7 +1356,8 @@ def main(argv=None) -> int:
         action="append",
         metavar="STATUS",
         help="only show statuses containing this text, e.g. --only older "
-        "(case insensitive, repeatable)",
+        "(case insensitive, repeatable); --only scheme shows the rows whose "
+        "versions are in different schemes",
     )
     p.add_argument("--grep", metavar="REGEX", help="only source packages matching REGEX")
     p.add_argument(
@@ -1563,7 +1636,10 @@ def build_view(left, right, extras, data, args, maint, upstream) -> dict:
 def filter_rows(rows, args) -> list:
     if args.only:
         wanted = [o.lower() for o in args.only]
-        rows = [r for r in rows if any(w in r["status"].lower() for w in wanted)]
+        # `--only scheme` is the version-scheme flag, which is not a status.
+        rows = [r for r in rows
+                if any(w in r["status"].lower() or (w == "scheme" and r.get("scheme"))
+                       for w in wanted)]
     if args.grep:
         rx = re.compile(args.grep)
         rows = [r for r in rows if rx.search(r["name"])]

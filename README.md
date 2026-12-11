@@ -198,6 +198,29 @@ ordinary elsewhere: `lua53-cliargs` 3.02 is 3.02, not perl's 3.20.0.
 python3 -m unittest discover -v -s tests
 ```
 
+### 🏷️ Flagged, not rewritten: different schemes
+
+Some pairs are not one scheme written two ways but two different schemes: a
+git snapshot against a release (`hashcat` 7.1.2+git942 vs 6.2.6), a date
+against a version number, or a local suffix that is the only difference
+(`gdm` 48.0+leap vs 48.0). There is no right way to rewrite those, and rpm,
+and so zypper, acts on its own order anyway, so the status stands, but the row
+is **flagged**: a `scheme` badge next to the status on the page (hover it for
+which kind is which), a *Version scheme differs* entry in the status filter, a
+`scheme` field in the JSON, a `scheme` column in the CSV, and `--only scheme`
+on the command line.
+
+Each version is classified as a **snapshot** (a `git`/`svn`/… marker, a 7+
+character hex hash mixing letters and digits or `git describe`'s `g…` form,
+a 9+ digit timestamp, or a `YYYYMMDD` stamp after the first component), a
+**date** (starts with a 19xx/20xx year), a **local suffix** (`+leap`,
+`+backports`) or a plain **release**, and the flag goes up when the two
+versions behind the status differ. That is right against left, or for a
+`Downgrade-in-Leap`, right against the older release. A local suffix only
+counts where it is the whole difference: `48.3` vs `48.4+backports` is not
+flagged. Leap 16.0 vs 16.1 has 17 such rows, 3 of them downgrades (`gdm`,
+`hashcat`, `xterm-console`).
+
 The 13 remaining `Newer-in-Leap` rows are genuine: Leap really does ship a
 newer knot, yast2-bootloader, xdg-utils and so on, mostly from SLES.
 
